@@ -8,6 +8,7 @@ import com.pixelreader.wear.data.DocumentStorageManager
 import com.pixelreader.wear.data.StoredDocumentRecord
 import com.pixelreader.wear.data.WearPreferences
 import com.pixelreader.wear.server.WearTransferServer
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class WearReaderUiState(
     val documents: List<StoredDocumentRecord> = emptyList(),
@@ -47,14 +49,18 @@ class WearReaderViewModel(application: Application) : AndroidViewModel(applicati
     )
 
     init {
-        refreshDocuments()
-        server.start(TransferConstants.DEFAULT_PORT)
-        _uiState.update {
-            it.copy(
-                serverIp = server.getLocalIpAddress(),
-                serverPort = TransferConstants.DEFAULT_PORT,
-                isServerRunning = true
-            )
+        viewModelScope.launch(Dispatchers.IO) {
+            server.start(TransferConstants.DEFAULT_PORT)
+            val ip = server.getLocalIpAddress()
+            val docs = storageManager.getAllDocuments()
+            _uiState.update {
+                it.copy(
+                    documents = docs,
+                    serverIp = ip,
+                    serverPort = TransferConstants.DEFAULT_PORT,
+                    isServerRunning = true
+                )
+            }
         }
 
         viewModelScope.launch {
@@ -75,12 +81,15 @@ class WearReaderViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun refreshDocuments() {
-        val docs = storageManager.getAllDocuments()
-        _uiState.update {
-            it.copy(
-                documents = docs,
-                serverIp = server.getLocalIpAddress()
-            )
+        viewModelScope.launch(Dispatchers.IO) {
+            val docs = storageManager.getAllDocuments()
+            val ip = server.getLocalIpAddress()
+            _uiState.update {
+                it.copy(
+                    documents = docs,
+                    serverIp = ip
+                )
+            }
         }
     }
 
@@ -93,13 +102,16 @@ class WearReaderViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun deleteDocument(id: String) {
-        storageManager.deleteDocuments(listOf(id))
-        _uiState.update { state ->
-            state.copy(
-                selectedDocumentId = if (state.selectedDocumentId == id) null else state.selectedDocumentId
-            )
+        viewModelScope.launch(Dispatchers.IO) {
+            storageManager.deleteDocuments(listOf(id))
+            val docs = storageManager.getAllDocuments()
+            _uiState.update { state ->
+                state.copy(
+                    documents = docs,
+                    selectedDocumentId = if (state.selectedDocumentId == id) null else state.selectedDocumentId
+                )
+            }
         }
-        refreshDocuments()
     }
 
     fun setShowSettings(show: Boolean) {

@@ -1,0 +1,4 @@
+-keep class com.pixelreader.shared.model.** { *; }
+-keep class com.pixelreader.wear.data.StoredDocumentRecord { *; }
+-keepattributes Signature
+-keepattributes *Annotation*

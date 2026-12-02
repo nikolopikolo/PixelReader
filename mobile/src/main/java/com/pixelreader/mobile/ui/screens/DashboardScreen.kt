@@ -130,6 +130,7 @@ fun DashboardScreen(
             item {
                 WatchConnectionCard(
                     uiState = uiState,
+                    onAutoScanWifi = onStartDiscovery,
                     onOpenConnectDialog = { showConnectDialog = true },
                     onQuickConnect = { host, port ->
                         onConnectWatch(host, port, TransferConstants.DEFAULT_PAIRING_PIN)
@@ -357,6 +358,7 @@ fun DashboardScreen(
 @Composable
 private fun WatchConnectionCard(
     uiState: MobileUiState,
+    onAutoScanWifi: () -> Unit,
     onOpenConnectDialog: () -> Unit,
     onQuickConnect: (String, Int) -> Unit,
     onDisconnect: () -> Unit
@@ -412,22 +414,50 @@ private fun WatchConnectionCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Wifi, contentDescription = null)
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Default.Wifi, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
                             Text(
-                                text = if (uiState.isConnecting) "Connecting..." else "No Watch Connected",
+                                text = when {
+                                    uiState.isConnecting -> "Connecting..."
+                                    uiState.isDiscovering -> "Scanning Wi-Fi..."
+                                    else -> "No Watch Connected"
+                                },
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = if (uiState.isDiscovering) "Scanning Wi-Fi for PixelReader..." else "Open PixelReader on your watch",
+                                text = if (uiState.isDiscovering) {
+                                    "Looking for PixelReader on your Wi-Fi"
+                                } else {
+                                    "Open PixelReader on your watch"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
-                    OutlinedButton(onClick = onOpenConnectDialog) {
+                    if (uiState.isDiscovering || uiState.isConnecting) {
+                        CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = onAutoScanWifi,
+                        modifier = Modifier.weight(1f),
+                        enabled = !uiState.isConnecting
+                    ) {
+                        Text("Auto Pair (Wi-Fi)")
+                    }
+                    OutlinedButton(
+                        onClick = onOpenConnectDialog,
+                        enabled = !uiState.isConnecting
+                    ) {
                         Text("Manual IP")
                     }
                 }

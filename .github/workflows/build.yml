@@ -30,27 +30,27 @@ jobs:
       - name: Grant Execute Permission for Gradle Wrapper
         run: chmod +x gradlew
 
-      - name: Build Debug APKs (Mobile & Wear)
-        run: ./gradlew assembleDebug --stacktrace
+      - name: Build Release APKs (Mobile & Wear)
+        run: ./gradlew assembleRelease --stacktrace
 
       - name: Upload PixelReader Mobile Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: PixelReader-Mobile-debug
-          path: mobile/build/outputs/apk/debug/*.apk
+          name: PixelReader-Mobile-release
+          path: mobile/build/outputs/apk/release/*.apk
 
       - name: Upload PixelReader Wear Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: PixelReader-Wear-debug
-          path: wear/build/outputs/apk/debug/*.apk
+          name: PixelReader-Wear-release
+          path: wear/build/outputs/apk/release/*.apk
 
       - name: Prepare Named Release APKs
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           TAG_NAME="${{ github.ref_name }}"
-          cp mobile/build/outputs/apk/debug/mobile-debug.apk "PixelReader-Mobile-${TAG_NAME}.apk"
-          cp wear/build/outputs/apk/debug/wear-debug.apk "PixelReader-Wear-${TAG_NAME}.apk"
+          cp mobile/build/outputs/apk/release/mobile-release.apk "PixelReader-Mobile-${TAG_NAME}.apk"
+          cp wear/build/outputs/apk/release/wear-release.apk "PixelReader-Wear-${TAG_NAME}.apk"
 
       - name: Create GitHub Release with APKs
         if: startsWith(github.ref, 'refs/tags/v')

@@ -1,0 +1,3 @@
+-keep class com.pixelreader.shared.model.** { *; }
+-keepattributes Signature
+-keepattributes *Annotation*

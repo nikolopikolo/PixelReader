@@ -65,13 +65,23 @@ class MobileViewModel(application: Application) : AndroidViewModel(application) 
         }
         viewModelScope.launch {
             nsdManager.isDiscovering.collect { discovering ->
-                _uiState.update { it.copy(isDiscovering = discovering) }
+                _uiState.update { it.copy(isDiscovering = discovering || nsdManager.isSubnetScanning.value) }
+            }
+        }
+        viewModelScope.launch {
+            nsdManager.isSubnetScanning.collect { scanning ->
+                _uiState.update { it.copy(isDiscovering = scanning || nsdManager.isDiscovering.value) }
             }
         }
         startDiscovery()
     }
 
     fun startDiscovery() {
+        nsdManager.startDiscovery()
+    }
+
+    fun scanWifiAndAutoPair() {
+        _uiState.update { it.copy(connectionError = null) }
         nsdManager.startDiscovery()
     }
 

@@ -16,7 +16,6 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,7 +28,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -46,11 +44,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -112,9 +110,7 @@ fun DocumentReaderScreen(
 
     DisposableEffect(view, keepScreenAwake) {
         view.keepScreenOn = keepScreenAwake
-        onDispose {
-            view.keepScreenOn = false
-        }
+        onDispose { view.keepScreenOn = false }
     }
 
     DisposableEffect(lifecycleOwner, keepScreenAwake) {
@@ -137,7 +133,6 @@ fun DocumentReaderScreen(
     }
 
     val listState = rememberLazyListState()
-    val coroutineScope = rememberCoroutineScope()
 
     var rawScale by remember(record.document.id) { mutableFloatStateOf(1f) }
     var targetScale by remember(record.document.id) { mutableFloatStateOf(1f) }
@@ -145,7 +140,7 @@ fun DocumentReaderScreen(
 
     val animatedScale by animateFloatAsState(
         targetValue = targetScale,
-        animationSpec = tween(durationMillis = 180),
+        animationSpec = tween(durationMillis = 160),
         label = "ReaderZoomAnimation",
         finishedListener = { isAnimatedZoom = false }
     )
@@ -153,6 +148,20 @@ fun DocumentReaderScreen(
 
     var offset by remember(record.document.id) { mutableStateOf(Offset.Zero) }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
+
+    // 2 discrete resolution tiers (debounced so zooming never triggers re-renders mid-gesture!)
+    val baseWidthPx = remember(containerSize.width) {
+        if (containerSize.width > 0) containerSize.width else 454
+    }
+    var settledRenderWidthPx by remember(baseWidthPx) { mutableIntStateOf(baseWidthPx) }
+    LaunchedEffect(rawScale, baseWidthPx) {
+        if (rawScale <= 1.35f) {
+            settledRenderWidthPx = baseWidthPx
+        } else {
+            delay(250)
+            settledRenderWidthPx = (baseWidthPx * 2).coerceAtMost(960)
+        }
+    }
 
     var showControls by remember { mutableStateOf(true) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -173,10 +182,10 @@ fun DocumentReaderScreen(
         }
     }
 
-    // Watch wheel (rotary / crown / bezel) scrolling
+    // Synchronous zero-latency watch wheel (rotary / crown / bezel) scrolling
     LaunchedEffect(rotaryEvents, rotarySpeed) {
         rotaryEvents.collect { delta ->
-            listState.scrollBy(delta * 96f * rotarySpeed)
+            listState.dispatchRawDelta(delta * 96f * rotarySpeed)
         }
     }
 
@@ -225,15 +234,11 @@ fun DocumentReaderScreen(
             .pointerInput(record.document.id) {
                 detectTapGestures(
                     onTap = {
-                        if (showControls) {
-                            showControls = false
-                        } else {
-                            markActivity()
-                        }
+                        if (showControls) showControls = false else markActivity()
                     },
                     onDoubleTap = { tapOffset ->
                         isAnimatedZoom = true
-                        if (currentScale > 1.2f) {
+                        if (rawScale > 1.2f) {
                             targetScale = MIN_ZOOM
                             rawScale = MIN_ZOOM
                             offset = Offset.Zero
@@ -254,25 +259,20 @@ fun DocumentReaderScreen(
                     do {
                         val event = awaitPointerEvent()
                         val pointerCount = event.changes.count { it.pressed }
-                        val zoomChange = event.calculateZoom()
-                        val panChange = event.calculatePan()
-
-                        if (pointerCount >= 2 || currentScale > 1.02f) {
+                        if (pointerCount >= 2 || rawScale > 1.02f) {
+                            val zoomChange = event.calculateZoom()
+                            val panChange = event.calculatePan()
                             if (zoomChange != 1f || panChange != Offset.Zero) {
                                 isAnimatedZoom = false
                                 val newScale = (rawScale * zoomChange).coerceIn(MIN_ZOOM, MAX_ZOOM)
                                 rawScale = newScale
                                 targetScale = newScale
-
-                                if (newScale <= 1.01f) {
-                                    offset = Offset.Zero
+                                offset = if (newScale <= 1.01f) {
+                                    Offset.Zero
                                 } else {
-                                    offset = clampOffset(offset + panChange, newScale)
+                                    clampOffset(offset + panChange, newScale)
                                 }
-
-                                if (pointerCount >= 2 || currentScale > 1.02f) {
-                                    event.changes.forEach { it.consume() }
-                                }
+                                event.changes.forEach { it.consume() }
                             }
                         }
                     } while (event.changes.any { it.pressed })
@@ -300,10 +300,6 @@ fun DocumentReaderScreen(
                         )
                     }
                 } else {
-                    val renderWidthPx = remember(containerSize.width, currentScale) {
-                        val base = if (containerSize.width > 0) containerSize.width else 454
-                        (base * currentScale.coerceIn(1.25f, 3.0f)).toInt()
-                    }
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
@@ -314,7 +310,9 @@ fun DocumentReaderScreen(
                             PdfPageItem(
                                 pdfManager = pdfManager,
                                 pageIndex = pageIndex,
-                                targetWidthPx = renderWidthPx,
+                                pageCount = pageCount,
+                                baseWidthPx = baseWidthPx,
+                                targetWidthPx = settledRenderWidthPx,
                                 darkMode = darkMode
                             )
                         }
@@ -356,17 +354,19 @@ fun DocumentReaderScreen(
                                     )
                                 }
                                 is WordBlock.Paragraph -> {
-                                    val annotated = buildAnnotatedString {
-                                        if (block.isBullet) append("• ")
-                                        for (run in block.runs) {
-                                            withStyle(
-                                                SpanStyle(
-                                                    fontWeight = if (run.bold) FontWeight.Bold else FontWeight.Normal,
-                                                    fontStyle = if (run.italic) FontStyle.Italic else FontStyle.Normal,
-                                                    textDecoration = if (run.underline) TextDecoration.Underline else TextDecoration.None
-                                                )
-                                            ) {
-                                                append(run.text)
+                                    val annotated = remember(block) {
+                                        buildAnnotatedString {
+                                            if (block.isBullet) append("• ")
+                                            for (run in block.runs) {
+                                                withStyle(
+                                                    SpanStyle(
+                                                        fontWeight = if (run.bold) FontWeight.Bold else FontWeight.Normal,
+                                                        fontStyle = if (run.italic) FontStyle.Italic else FontStyle.Normal,
+                                                        textDecoration = if (run.underline) TextDecoration.Underline else TextDecoration.None
+                                                    )
+                                                ) {
+                                                    append(run.text)
+                                                }
                                             }
                                         }
                                     }
@@ -558,6 +558,8 @@ fun DocumentReaderScreen(
 private fun PdfPageItem(
     pdfManager: PdfPageManager,
     pageIndex: Int,
+    pageCount: Int,
+    baseWidthPx: Int,
     targetWidthPx: Int,
     darkMode: Boolean
 ) {
@@ -565,8 +567,25 @@ private fun PdfPageItem(
         value = pdfManager.getPageAspectRatio(pageIndex)
     }
 
-    val bitmap by produceState<Bitmap?>(initialValue = null, pageIndex, targetWidthPx, darkMode) {
-        value = pdfManager.renderPage(pageIndex, targetWidthPx, darkMode)
+    // Keep displaying existing cached bitmap while upgrading to high-res so zoom never flickers
+    var bitmap by remember(pageIndex, darkMode) {
+        mutableStateOf(
+            pdfManager.getCachedPage(pageIndex, targetWidthPx, darkMode)
+                ?: pdfManager.getCachedPage(pageIndex, baseWidthPx, darkMode)
+        )
+    }
+
+    LaunchedEffect(pageIndex, targetWidthPx, darkMode) {
+        val rendered = pdfManager.renderPage(pageIndex, targetWidthPx, darkMode)
+        if (rendered != null) {
+            bitmap = rendered
+        }
+        // Pre-render next page in background for zero-spinner scrolling
+        if (pageIndex + 1 < pageCount) {
+            launch {
+                pdfManager.renderPage(pageIndex + 1, baseWidthPx, darkMode)
+            }
+        }
     }
 
     Box(

@@ -56,9 +56,9 @@ fun LibraryScreen(
 ) {
     val listState = rememberScalingLazyListState()
 
-    LaunchedEffect(rotaryEvents) {
+    LaunchedEffect(rotaryEvents, uiState.rotarySpeed) {
         rotaryEvents.collect { delta ->
-            listState.scrollBy(delta * 72f * uiState.rotarySpeed)
+            listState.dispatchRawDelta(delta * 72f * uiState.rotarySpeed)
         }
     }
 
