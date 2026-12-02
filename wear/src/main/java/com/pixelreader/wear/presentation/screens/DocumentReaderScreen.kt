@@ -3,8 +3,12 @@ package com.pixelreader.wear.presentation.screens
 import android.app.Activity
 import android.graphics.Bitmap
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -43,12 +47,12 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -133,29 +137,30 @@ fun DocumentReaderScreen(
     }
 
     val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
 
-    var rawScale by remember(record.document.id) { mutableFloatStateOf(1f) }
-    var targetScale by remember(record.document.id) { mutableFloatStateOf(1f) }
-    var isAnimatedZoom by remember(record.document.id) { mutableStateOf(false) }
+    val scaleAnim = remember(record.document.id) { Animatable(1f) }
+    val offsetAnim = remember(record.document.id) { Animatable(Offset.Zero, Offset.VectorConverter) }
+    val currentScale = scaleAnim.value
+    val currentOffset = offsetAnim.value
 
-    val animatedScale by animateFloatAsState(
-        targetValue = targetScale,
-        animationSpec = tween(durationMillis = 160),
-        label = "ReaderZoomAnimation",
-        finishedListener = { isAnimatedZoom = false }
-    )
-    val currentScale = if (isAnimatedZoom) animatedScale else rawScale
-
-    var offset by remember(record.document.id) { mutableStateOf(Offset.Zero) }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
 
-    // 2 discrete resolution tiers (debounced so zooming never triggers re-renders mid-gesture!)
+    // Prevent accidental exit when zoomed in: back gesture zooms back out to 1.0x first
+    BackHandler(enabled = currentScale > 1.05f) {
+        coroutineScope.launch {
+            launch { scaleAnim.animateTo(MIN_ZOOM, spring(stiffness = Spring.StiffnessMediumLow)) }
+            launch { offsetAnim.animateTo(Offset.Zero, spring(stiffness = Spring.StiffnessMediumLow)) }
+        }
+    }
+
+    // 2 discrete resolution tiers (debounced so zooming never triggers re-renders mid-gesture)
     val baseWidthPx = remember(containerSize.width) {
         if (containerSize.width > 0) containerSize.width else 454
     }
     var settledRenderWidthPx by remember(baseWidthPx) { mutableIntStateOf(baseWidthPx) }
-    LaunchedEffect(rawScale, baseWidthPx) {
-        if (rawScale <= 1.35f) {
+    LaunchedEffect(currentScale, baseWidthPx) {
+        if (currentScale <= 1.35f) {
             settledRenderWidthPx = baseWidthPx
         } else {
             delay(250)
@@ -237,18 +242,18 @@ fun DocumentReaderScreen(
                         if (showControls) showControls = false else markActivity()
                     },
                     onDoubleTap = { tapOffset ->
-                        isAnimatedZoom = true
-                        if (rawScale > 1.2f) {
-                            targetScale = MIN_ZOOM
-                            rawScale = MIN_ZOOM
-                            offset = Offset.Zero
-                        } else {
-                            val newScale = DOUBLE_TAP_ZOOM
-                            targetScale = newScale
-                            rawScale = newScale
-                            val center = Offset(containerSize.width / 2f, containerSize.height / 2f)
-                            val deltaFromCenter = tapOffset - center
-                            offset = clampOffset(-deltaFromCenter * (newScale - 1f), newScale)
+                        coroutineScope.launch {
+                            if (scaleAnim.value > 1.2f) {
+                                launch { scaleAnim.animateTo(MIN_ZOOM, spring(stiffness = Spring.StiffnessMediumLow)) }
+                                launch { offsetAnim.animateTo(Offset.Zero, spring(stiffness = Spring.StiffnessMediumLow)) }
+                            } else {
+                                val newScale = DOUBLE_TAP_ZOOM
+                                val center = Offset(containerSize.width / 2f, containerSize.height / 2f)
+                                val deltaFromCenter = tapOffset - center
+                                val targetOff = clampOffset(-deltaFromCenter * (newScale - 1f), newScale)
+                                launch { scaleAnim.animateTo(newScale, spring(stiffness = Spring.StiffnessMediumLow)) }
+                                launch { offsetAnim.animateTo(targetOff, spring(stiffness = Spring.StiffnessMediumLow)) }
+                            }
                         }
                     }
                 )
@@ -259,19 +264,33 @@ fun DocumentReaderScreen(
                     do {
                         val event = awaitPointerEvent()
                         val pointerCount = event.changes.count { it.pressed }
-                        if (pointerCount >= 2 || rawScale > 1.02f) {
+                        val isZoomed = scaleAnim.value > 1.02f
+
+                        if (pointerCount >= 2 || isZoomed) {
                             val zoomChange = event.calculateZoom()
                             val panChange = event.calculatePan()
+
                             if (zoomChange != 1f || panChange != Offset.Zero) {
-                                isAnimatedZoom = false
-                                val newScale = (rawScale * zoomChange).coerceIn(MIN_ZOOM, MAX_ZOOM)
-                                rawScale = newScale
-                                targetScale = newScale
-                                offset = if (newScale <= 1.01f) {
-                                    Offset.Zero
-                                } else {
-                                    clampOffset(offset + panChange, newScale)
+                                val newScale = (scaleAnim.value * zoomChange).coerceIn(MIN_ZOOM, MAX_ZOOM)
+                                val maxX = (containerSize.width * (newScale - 1f)) / 2f
+                                val maxY = (containerSize.height * (newScale - 1f)) / 2f
+
+                                val rawNext = offsetAnim.value + panChange
+                                val clampedX = if (newScale <= 1.01f) 0f else rawNext.x.coerceIn(-maxX, maxX)
+                                val clampedY = if (newScale <= 1.01f) 0f else rawNext.y.coerceIn(-maxY, maxY)
+
+                                // Pass vertical pan past the viewport edge into LazyColumn so you can scroll pages while zoomed in!
+                                val overflowY = rawNext.y - clampedY
+                                if (overflowY != 0f && newScale > 1.01f) {
+                                    listState.dispatchRawDelta(-overflowY / newScale)
                                 }
+
+                                coroutineScope.launch {
+                                    scaleAnim.snapTo(newScale)
+                                    offsetAnim.snapTo(Offset(clampedX, clampedY))
+                                }
+
+                                // Consume all events while zoomed or pinching so Wear OS never triggers accidental back-swipe
                                 event.changes.forEach { it.consume() }
                             }
                         }
@@ -285,8 +304,8 @@ fun DocumentReaderScreen(
                 .graphicsLayer {
                     scaleX = currentScale
                     scaleY = currentScale
-                    translationX = offset.x
-                    translationY = offset.y
+                    translationX = currentOffset.x
+                    translationY = currentOffset.y
                 }
         ) {
             if (pdfManager != null) {
@@ -302,6 +321,7 @@ fun DocumentReaderScreen(
                 } else {
                     LazyColumn(
                         state = listState,
+                        userScrollEnabled = currentScale <= 1.02f,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(vertical = 12.dp, horizontal = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -334,6 +354,7 @@ fun DocumentReaderScreen(
 
                     LazyColumn(
                         state = listState,
+                        userScrollEnabled = currentScale <= 1.02f,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(top = 28.dp, bottom = 36.dp, start = 18.dp, end = 18.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -471,10 +492,10 @@ fun DocumentReaderScreen(
                             .clip(CircleShape)
                             .background(Color.White.copy(alpha = 0.14f))
                             .clickable {
-                                isAnimatedZoom = true
-                                targetScale = MIN_ZOOM
-                                rawScale = MIN_ZOOM
-                                offset = Offset.Zero
+                                coroutineScope.launch {
+                                    launch { scaleAnim.animateTo(MIN_ZOOM, spring(stiffness = Spring.StiffnessMediumLow)) }
+                                    launch { offsetAnim.animateTo(Offset.Zero, spring(stiffness = Spring.StiffnessMediumLow)) }
+                                }
                                 markActivity()
                             },
                         contentAlignment = Alignment.Center
@@ -567,7 +588,6 @@ private fun PdfPageItem(
         value = pdfManager.getPageAspectRatio(pageIndex)
     }
 
-    // Keep displaying existing cached bitmap while upgrading to high-res so zoom never flickers
     var bitmap by remember(pageIndex, darkMode) {
         mutableStateOf(
             pdfManager.getCachedPage(pageIndex, targetWidthPx, darkMode)
@@ -580,7 +600,6 @@ private fun PdfPageItem(
         if (rendered != null) {
             bitmap = rendered
         }
-        // Pre-render next page in background for zero-spinner scrolling
         if (pageIndex + 1 < pageCount) {
             launch {
                 pdfManager.renderPage(pageIndex + 1, baseWidthPx, darkMode)
